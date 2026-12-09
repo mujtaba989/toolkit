@@ -43,7 +43,8 @@ param(
     [string] $KeyFile,
     [string] $ScannerMode,
     [string] $Portal,
-    [string] $Action
+    [string] $Action,
+    [switch] $RemoveDrivers
 )
 
 Set-StrictMode -Off
@@ -479,28 +480,38 @@ function Execute-CompleteUninstall {
     Clear-MsiRegistration
     Write-Ok "Toolkit MSI registration scrubbed"
 
-    # [5/9] MorphoSmart USB 64-bit driver package
-    Write-Step "[5/9] Removing MorphoSmart USB 64-bit driver..."
-    $morphoReg = Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*",
-                                  "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*" -EA SilentlyContinue |
-        Where-Object { $_.PSChildName -eq "{C2CCA71A-E107-46BA-8365-26E6192EBC34}" -or $_.DisplayName -like "*MorphoSmart USB 64*" }
-    if ($morphoReg) {
-        Write-Step "  Silently uninstalling MorphoSmart driver MSI..."
-        Start-Process msiexec.exe -ArgumentList "/x `"{C2CCA71A-E107-46BA-8365-26E6192EBC34}`" /qn /norestart" -Wait -WindowStyle Hidden -EA SilentlyContinue
-        Start-Sleep -Seconds 2
+    # [5/9] MorphoSmart USB 64-bit driver package (optional so card readers remain functional when switching portals)
+    $shouldRemoveDriver = $RemoveDrivers.IsPresent
+    if (-not $Action -and -not $shouldRemoveDriver) {
+        $drvReply = Read-Host "  Also uninstall MorphoSmart USB 64-bit hardware driver? [y/N] (Default: N - keep for card readers)"
+        if ($drvReply -and $drvReply.Trim() -match '^(y|yes)$') { $shouldRemoveDriver = $true }
     }
-    try {
-        $pnpOut = & pnputil.exe /enum-drivers 2>&1 | Out-String
-        $blocks = $pnpOut -split "(?m)(?=Published Name:\s+)"
-        foreach ($b in $blocks) {
-            if ($b -match "Published Name:\s+(oem\d+\.inf)" -and $b -match "usbbiodriver\.inf" -and $b -match "MORPHO") {
-                $oemFile = $Matches[1]
-                Write-Step "  Removing Morpho driver from Driver Store ($oemFile)..."
-                & pnputil.exe /delete-driver $oemFile /uninstall /force 2>&1 | Out-Null
-            }
+
+    if ($shouldRemoveDriver) {
+        Write-Step "[5/9] Removing MorphoSmart USB 64-bit driver..."
+        $morphoReg = Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*",
+                                      "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*" -EA SilentlyContinue |
+            Where-Object { $_.PSChildName -eq "{C2CCA71A-E107-46BA-8365-26E6192EBC34}" -or $_.DisplayName -like "*MorphoSmart USB 64*" }
+        if ($morphoReg) {
+            Write-Step "  Silently uninstalling MorphoSmart driver MSI..."
+            Start-Process msiexec.exe -ArgumentList "/x `"{C2CCA71A-E107-46BA-8365-26E6192EBC34}`" /qn /norestart" -Wait -WindowStyle Hidden -EA SilentlyContinue
+            Start-Sleep -Seconds 2
         }
-    } catch { }
-    Write-Ok "MorphoSmart driver cleaned up"
+        try {
+            $pnpOut = & pnputil.exe /enum-drivers 2>&1 | Out-String
+            $blocks = $pnpOut -split "(?m)(?=Published Name:\s+)"
+            foreach ($b in $blocks) {
+                if ($b -match "Published Name:\s+(oem\d+\.inf)" -and $b -match "usbbiodriver\.inf" -and $b -match "MORPHO") {
+                    $oemFile = $Matches[1]
+                    Write-Step "  Removing Morpho driver from Driver Store ($oemFile)..."
+                    & pnputil.exe /delete-driver $oemFile /uninstall /force 2>&1 | Out-Null
+                }
+            }
+        } catch { }
+        Write-Ok "MorphoSmart driver cleaned up"
+    } else {
+        Write-Ok "[5/9] Preserved MorphoSmart USB 64-bit hardware driver (pass -RemoveDrivers or enter 'Y' to remove)"
+    }
 
     # [6/9] Inbound firewall rules
     Write-Step "[6/9] Removing inbound firewall rules..."
@@ -1265,8 +1276,47 @@ try {
             Write-Ok "Deployed ICP Toolkit v3.1.7 runtime binaries and config to $INSTALL_DIR"
         }
 
+        Ensure-MorphoDriver -TempDir $_tmpDir
+
         Set-Service SCardSvr -StartupType Automatic -EA SilentlyContinue
         Start-Service SCardSvr -EA SilentlyContinue
+        Set-Service ScDeviceEnum -StartupType Automatic -EA SilentlyContinue
+        Start-Service ScDeviceEnum -EA SilentlyContinue
+
+        try {
+            $calaisReaders = "HKLM:\SOFTWARE\Microsoft\Cryptography\Calais\Readers"
+            if (-not (Test-Path $calaisReaders)) { New-Item -Path $calaisReaders -Force -EA SilentlyContinue | Out-Null }
+            Set-ItemProperty -Path $calaisReaders -Name "RetryDeviceInitialize" -Value 1 -Type DWord -Force -EA SilentlyContinue
+
+            $cards = @(
+                @{ Name = "Emirates ID Card (Idemia IAS-ECC Gen2)"; ATR = [byte[]](0x3B, 0xB8, 0x97, 0x00, 0x81, 0x31, 0xFE, 0x45, 0xFF, 0xFF, 0x14, 0x82, 0x30, 0x50, 0x23, 0x00, 0xF1); Mask = [byte[]](0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF) },
+                @{ Name = "Emirates ID Card (Idemia Dual Interface)"; ATR = [byte[]](0x3B, 0x8F, 0x80, 0x01, 0x80, 0x4F, 0x0C, 0xA0, 0x00, 0x00, 0x03, 0x06, 0x03, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x68); Mask = [byte[]](0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF) },
+                @{ Name = "Emirates ID Card (Oberthur Cosmo 64 Gen1)"; ATR = [byte[]](0x3B, 0x7D, 0x94, 0x00, 0x00, 0x57, 0x44, 0x03, 0x02, 0x80); Mask = [byte[]](0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF) },
+                @{ Name = "Emirates ID Card (Safran IAS-ECC)"; ATR = [byte[]](0x3B, 0x9F, 0x96, 0x81, 0xB1, 0xFE, 0x45, 0x1F, 0x07, 0x00, 0x64, 0x05, 0x1E, 0xB2, 0x00, 0x14, 0x82, 0x30, 0x50, 0x23, 0xA2); Mask = [byte[]](0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF) },
+                @{ Name = "Emirates ID Card (New Dual Chip)"; ATR = [byte[]](0x3B, 0xF8, 0x18, 0x00, 0x00, 0x81, 0x31, 0xFE, 0x45, 0xFF, 0xFF, 0x14, 0x82, 0x30, 0x50, 0x23, 0x00, 0xB2); Mask = [byte[]](0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF) }
+            )
+            foreach ($rt in @("HKLM:\SOFTWARE\Microsoft\Cryptography\Calais\SmartCards", "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Cryptography\Calais\SmartCards")) {
+                if (-not (Test-Path $rt)) { New-Item -Path $rt -Force -EA SilentlyContinue | Out-Null }
+                foreach ($card in $cards) {
+                    $kp = Join-Path $rt $card.Name
+                    if (-not (Test-Path $kp)) { New-Item -Path $kp -Force -EA SilentlyContinue | Out-Null }
+                    Set-ItemProperty -Path $kp -Name "ATR" -Value $card.ATR -Type Binary -Force -EA SilentlyContinue
+                    Set-ItemProperty -Path $kp -Name "ATRMask" -Value $card.Mask -Type Binary -Force -EA SilentlyContinue
+                    Set-ItemProperty -Path $kp -Name "Crypto Provider" -Value "Microsoft Base Smart Card Crypto Provider" -Type String -Force -EA SilentlyContinue
+                    Set-ItemProperty -Path $kp -Name "Smart Card Key Storage Provider" -Value "Microsoft Smart Card Key Storage Provider" -Type String -Force -EA SilentlyContinue
+                    Set-ItemProperty -Path $kp -Name "80000001" -Value "%SystemRoot%\system32\msclmd.dll" -Type ExpandString -Force -EA SilentlyContinue
+                }
+            }
+            $usbNodes = Get-ChildItem "HKLM:\SYSTEM\CurrentControlSet\Enum\USB" -Recurse -EA SilentlyContinue |
+                Where-Object { $_.PSChildName -eq "Device Parameters" -and ($_.PSPath -like "*VID_079B*" -or $_.PSPath -like "*VID_3969*" -or $_.PSPath -like "*RootHub*" -or $_.PSPath -like "*GenericHub*") }
+            foreach ($node in $usbNodes) {
+                Set-ItemProperty $node.PSPath -Name "EnhancedPowerManagementEnabled" -Value 0 -Type DWord -EA SilentlyContinue
+                Set-ItemProperty $node.PSPath -Name "AllowIdleIrpInD3" -Value 0 -Type DWord -EA SilentlyContinue
+                Set-ItemProperty $node.PSPath -Name "DeviceSelectiveSuspended" -Value 0 -Type DWord -EA SilentlyContinue
+                Set-ItemProperty $node.PSPath -Name "SelectiveSuspendEnabled" -Value 0 -Type DWord -EA SilentlyContinue
+            }
+            Write-Ok "Smart Card subsystem, Calais ATRs, and reader USB power configured"
+        } catch { }
 
         Write-Step "Starting '$SVC_DISPLAY'..."
         Start-Service -Name $SVC_DISPLAY -EA SilentlyContinue
