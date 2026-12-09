@@ -21,8 +21,7 @@
     Path to a text file containing the decryption key.
 
 .PARAMETER ScannerMode
-    Biometric scanner profile: "Morpho" (Default / Production Active).
-    Note: AEGIS profile is under development and disabled.
+    Biometric scanner profile: "Morpho" (Win 10 & 11) or "AEGIS" (Windows 11 Only).
 
 .PARAMETER Portal
     Target service portal: "MOHRE" (Tasheel) or "ICP" (Smart Services / eChannels).
@@ -42,7 +41,7 @@
 param(
     [string] $PackageKey,
     [string] $KeyFile,
-    [string] $ScannerMode = "Morpho",
+    [string] $ScannerMode,
     [string] $Portal,
     [string] $Action
 )
@@ -923,12 +922,20 @@ try {
         Write-Ok "Selected Portal: MOHRE / Tasheel (eservices.mohre.gov.ae)"
 
         # ---------------------------------------------------------------------
-        #  SCANNER HARDWARE SELECTION (MORPHO EXCLUSIVE FOR MOHRE)
+        #  SCANNER HARDWARE SELECTION (AEGIS STRICTLY WINDOWS 11 ONLY)
         # ---------------------------------------------------------------------
+        $osBuild = 0
+        try { $osBuild = [int](Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion" -Name CurrentBuildNumber -EA SilentlyContinue).CurrentBuildNumber } catch { }
+        $isWin11 = ($osBuild -ge 22000)
+
         Write-Host ""
         Write-Host "  Biometric Hardware Profile:" -ForegroundColor Yellow
-        Write-Host "    [1] MorphoSmart MSO 1300 / 1350 Optical Readers (Production Active - Default)" -ForegroundColor Green
-        Write-Host "    [2] AEGIS PRO4 / Capacitive Touch [UNDER DEVELOPMENT - NOT AVAILABLE]" -ForegroundColor DarkGray
+        Write-Host "    [1] MorphoSmart MSO 1300 / 1350 Optical Readers (Windows 10 & 11 - Default)" -ForegroundColor Green
+        if ($isWin11) {
+            Write-Host "    [2] AEGIS PRO4 / Capacitive Touch (Windows 11 Only - Available)" -ForegroundColor Cyan
+        } else {
+            Write-Host "    [2] AEGIS PRO4 / Capacitive Touch [WINDOWS 11 ONLY - NOT SUPPORTED ON WIN 10]" -ForegroundColor DarkGray
+        }
         Write-Host ""
 
         $scannerChoice = if ($ScannerMode) {
@@ -943,12 +950,19 @@ try {
         if (-not $scannerChoice) { $scannerChoice = "1" }
 
         if ($scannerChoice.Trim() -eq "2" -or ($ScannerMode -and $ScannerMode -match "aegis")) {
-            Write-Warn "AEGIS PRO4 profile is currently UNDER DEVELOPMENT and unavailable in this release."
-            Write-Ok "Automatically defaulting to MorphoSmart MSO Production Profile."
+            if ($isWin11) {
+                $targetScanner = "AEGIS"
+                Write-Ok "Selected Biometric Profile: AEGIS PRO4 (Windows 11 Build $osBuild)"
+            } else {
+                Write-Warn "AEGIS PRO4 biometric profile is strictly for Windows 11 (Build 22000+)."
+                Write-Warn "Detected Windows 10 (Build $osBuild) - AEGIS fingerprint capture is unsupported on Windows 10."
+                Write-Ok "Automatically defaulting to MorphoSmart MSO Production Profile."
+                $targetScanner = "Morpho"
+            }
+        } else {
+            $targetScanner = "Morpho"
+            Write-Ok "Selected Biometric Profile: MorphoSmart MSO (Active Production Profile)"
         }
-
-        $targetScanner = "Morpho"
-        Write-Ok "Selected Biometric Profile: MorphoSmart MSO (Active Production Profile)"
         Write-Host ""
     }
 
@@ -1246,7 +1260,11 @@ try {
 
     # -- STEP 6  Install MSI with Multi-Tiered Backup Plans (MOHRE) ------------
     Ensure-Dependencies -TempDir $_tmpDir
-    Ensure-MorphoDriver -TempDir $_tmpDir
+    if ($targetScanner -eq "Morpho") {
+        Ensure-MorphoDriver -TempDir $_tmpDir
+    } else {
+        Write-Ok "AEGIS PRO4 Profile (Windows 11): Skipping Morpho USB driver install"
+    }
     Write-Step "[6/9] Installing core package ($targetPortal) to $INSTALL_DIR..."
     New-Item -ItemType Directory $INSTALL_DIR -Force -EA SilentlyContinue | Out-Null
 
@@ -1446,21 +1464,24 @@ try {
         }
     }
 
-    # Ensure SagemMSO1350.dll is active if present
+    # Apply Biometric Profile: Morpho vs AEGIS (Windows 11 Only)
     $targetDirs = @($INSTALL_DIR, "C:\EmiratesIDCardToolkitService_64") | Select-Object -Unique
     foreach ($td in $targetDirs) {
         if (-not (Test-Path $td)) { continue }
         $sagemDll = Join-Path $td "SagemMSO1350.dll"
         $disabledSagem = Join-Path $td "SagemMSO1350.dll.disabled"
 
-        if (Test-Path $disabledSagem) {
-            Rename-Item $disabledSagem "SagemMSO1350.dll" -Force -EA SilentlyContinue
-        }
-        if (Test-Path $sagemDll) {
-            if ($targetPortal -eq "MOHRE") {
+        if ($targetScanner -eq "AEGIS") {
+            if (Test-Path $sagemDll) {
+                Rename-Item $sagemDll "SagemMSO1350.dll.disabled" -Force -EA SilentlyContinue
+            }
+            Write-Ok "Biometric Profile in $($td): AEGIS PRO4 enabled (SagemMSO1350.dll disabled)"
+        } else {
+            if (Test-Path $disabledSagem) {
+                Rename-Item $disabledSagem "SagemMSO1350.dll" -Force -EA SilentlyContinue
+            }
+            if (Test-Path $sagemDll) {
                 Write-Ok "Biometric Profile in $($td): MorphoSmart MSO optical reader enabled (SagemMSO1350.dll active)"
-            } else {
-                Write-Ok "Smart Card Profile in $($td): PC/SC & Morpho combo card reader support active"
             }
         }
     }
@@ -1660,6 +1681,9 @@ if (-not `$portUp) {
                 Set-ItemProperty -Path $kp -Name "80000001" -Value "%SystemRoot%\system32\msclmd.dll" -Type ExpandString -Force -EA SilentlyContinue
             }
         }
+        $calaisReaders = "HKLM:\SOFTWARE\Microsoft\Cryptography\Calais\Readers"
+        if (-not (Test-Path $calaisReaders)) { New-Item -Path $calaisReaders -Force -EA SilentlyContinue | Out-Null }
+        Set-ItemProperty -Path $calaisReaders -Name "RetryDeviceInitialize" -Value 1 -Type DWord -Force -EA SilentlyContinue
         Write-Ok "Emirates ID Smart Card definitions registered in Windows Calais"
     } catch { }
 
