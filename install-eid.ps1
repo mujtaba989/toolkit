@@ -24,6 +24,10 @@
     Biometric scanner profile: "Morpho" (Default / Production Active).
     Note: AEGIS profile is under development and disabled.
 
+.PARAMETER Portal
+    Target service portal: "MOHRE" (Tasheel) or "ICP" (Smart Services / eChannels).
+    If omitted, the installer prompts the user to choose.
+
 .PARAMETER Action
     Installation action: "Install", "Reinstall", or "Uninstall".
 
@@ -39,6 +43,7 @@ param(
     [string] $PackageKey,
     [string] $KeyFile,
     [string] $ScannerMode = "Morpho",
+    [string] $Portal,
     [string] $Action
 )
 
@@ -50,18 +55,28 @@ try { Add-Type -AssemblyName System.Security -EA SilentlyContinue } catch { }
 # -----------------------------------------------------------------------------
 #  CONSTANTS
 # -----------------------------------------------------------------------------
-$GH_REPO       = "mujtaba989/toolkit"
-$PKG_FILENAME  = "EID_MOHRE.bin"
-$SVC_DISPLAY   = "Emirates ID Card Toolkit Service"
-$INSTALL_ROOT  = if (${env:ProgramFiles(x86)}) { ${env:ProgramFiles(x86)} } else { $env:ProgramFiles }
-$INSTALL_DIR   = Join-Path $INSTALL_ROOT $SVC_DISPLAY
-$REG_PATH      = "HKLM:\SOFTWARE\Toolkit\EID"
-$LOG_FILE      = "$env:WINDIR\Temp\EIDToolkit-install.log"
-$MSI_PRODUCT   = "{E73E6470-DC25-4CCE-B26C-0730283B0D32}"
-$MSI_UPGRADE   = "{511AC963-BA5A-4875-9058-E5E27600023E}"
-$SVC_EXE_NAME  = "EIDAToolkitService.exe"
-$BACKUP_ROOT   = "$env:ProgramData\EIDToolkit"
-$MOHRE_ZIP_URL = "https://eservices.mohre.gov.ae/tasheelweb/scripts/eida/EmiratesIDCardToolkitService_64.zip"
+$GH_REPO            = "mujtaba989/toolkit"
+$SVC_DISPLAY        = "Emirates ID Card Toolkit Service"
+$INSTALL_ROOT       = if (${env:ProgramFiles(x86)}) { ${env:ProgramFiles(x86)} } else { $env:ProgramFiles }
+$MOHRE_PKG_FILENAME = "EID_MOHRE.bin"
+$MOHRE_INSTALL_DIR  = Join-Path $INSTALL_ROOT $SVC_DISPLAY
+$MOHRE_MSI_PRODUCT  = "{E73E6470-DC25-4CCE-B26C-0730283B0D32}"
+$MOHRE_MSI_UPGRADE  = "{511AC963-BA5A-4875-9058-E5E27600023E}"
+
+$ICP_PKG_FILENAME   = "EID_ICP.bin"
+$ICP_INSTALL_DIR    = Join-Path $env:ProgramFiles "ICAToolkitService"
+$ICP_MSI_PRODUCT    = "{DDE749DB-AE69-4BAA-BF9B-2AE973658456}"
+$ICP_MSI_UPGRADE    = "{E2DA9FC0-F376-4192-AC04-AF13585605CB}"
+
+$PKG_FILENAME       = $MOHRE_PKG_FILENAME
+$INSTALL_DIR        = $MOHRE_INSTALL_DIR
+$REG_PATH           = "HKLM:\SOFTWARE\Toolkit\EID"
+$LOG_FILE           = "$env:WINDIR\Temp\EIDToolkit-install.log"
+$MSI_PRODUCT        = $MOHRE_MSI_PRODUCT
+$MSI_UPGRADE        = $MOHRE_MSI_UPGRADE
+$SVC_EXE_NAME       = "EIDAToolkitService.exe"
+$BACKUP_ROOT        = "$env:ProgramData\EIDToolkit"
+$MOHRE_ZIP_URL      = "https://eservices.mohre.gov.ae/tasheelweb/scripts/eida/EmiratesIDCardToolkitService_64.zip"
 
 $_tmpDir = $null
 
@@ -173,7 +188,10 @@ function Get-ExePath($svc) {
 
 function Is-OurPath([string]$p) {
     if (-not $p) { return $false }
-    $p.TrimEnd('\').StartsWith($INSTALL_DIR, [StringComparison]::OrdinalIgnoreCase)
+    $clean = $p.TrimEnd('\')
+    return ($clean.StartsWith($INSTALL_DIR, [StringComparison]::OrdinalIgnoreCase) -or
+            $clean.StartsWith($MOHRE_INSTALL_DIR, [StringComparison]::OrdinalIgnoreCase) -or
+            $clean.StartsWith($ICP_INSTALL_DIR, [StringComparison]::OrdinalIgnoreCase))
 }
 
 function Get-AllToolkitSvcs {
@@ -197,26 +215,34 @@ function Get-OurService {
 
 function Get-TargetSvcs {
     Get-AllToolkitSvcs | Where-Object {
-        $_.DisplayName -eq $SVC_DISPLAY -or $_.Name -eq "ICAToolkitService" -or (Is-OurPath (Get-ExePath $_))
+        $_.DisplayName -eq $SVC_DISPLAY -or $_.Name -eq "ICAToolkitService" -or $_.Name -eq $SVC_DISPLAY -or (Is-OurPath (Get-ExePath $_))
     }
 }
 
 function Test-AlreadyInstalled {
-    (Test-Path (Join-Path $INSTALL_DIR $SVC_EXE_NAME)) -and (Get-OurService)
+    ((Test-Path (Join-Path $MOHRE_INSTALL_DIR $SVC_EXE_NAME)) -or (Test-Path (Join-Path $ICP_INSTALL_DIR $SVC_EXE_NAME))) -and (Get-OurService)
 }
 
 function Find-InstalledMsi {
     $keys = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*",
             "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*"
-    Get-ItemProperty $keys -EA SilentlyContinue | Where-Object { $_.DisplayName -eq $SVC_DISPLAY } | Select-Object -First 1
+    Get-ItemProperty $keys -EA SilentlyContinue | Where-Object {
+        $_.DisplayName -eq $SVC_DISPLAY -or
+        $_.DisplayName -eq "ICAToolkitService" -or
+        $_.PSChildName -eq $MOHRE_MSI_PRODUCT -or
+        $_.PSChildName -eq $ICP_MSI_PRODUCT
+    } | Select-Object -First 1
 }
 
 function Test-MsiRegistered {
-    $sq = Squish-Guid $MSI_PRODUCT
-    if (Test-Path "HKLM:\SOFTWARE\Classes\Installer\Products\$sq")  { return $true }
-    if (Test-Path "HKCU:\Software\Microsoft\Installer\Products\$sq") { return $true }
-    [bool](Get-ChildItem "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\UserData" -EA SilentlyContinue |
-           Where-Object { Test-Path (Join-Path $_.PSPath "Products\$sq") })
+    foreach ($prodId in @($MOHRE_MSI_PRODUCT, $ICP_MSI_PRODUCT)) {
+        $sq = Squish-Guid $prodId
+        if (Test-Path "HKLM:\SOFTWARE\Classes\Installer\Products\$sq")  { return $true }
+        if (Test-Path "HKCU:\Software\Microsoft\Installer\Products\$sq") { return $true }
+        if (Get-ChildItem "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\UserData" -EA SilentlyContinue |
+               Where-Object { Test-Path (Join-Path $_.PSPath "Products\$sq") }) { return $true }
+    }
+    return $false
 }
 
 function Get-MsiExePath([string]$prodCode) {
@@ -294,46 +320,54 @@ function Remove-OldInstall([string]$prodCode) {
     Write-Ok "Previous installation cleaned up"
 }
 
-# Scrub every Windows Installer registration for the product
+# Scrub every Windows Installer registration for the product(s)
 function Clear-MsiRegistration {
     try {
-        $sq  = Squish-Guid $MSI_PRODUCT
-        $usq = Squish-Guid $MSI_UPGRADE
+        $pairs = @(
+            @{ Prod = $MOHRE_MSI_PRODUCT; Upg = $MOHRE_MSI_UPGRADE },
+            @{ Prod = $ICP_MSI_PRODUCT;   Upg = $ICP_MSI_UPGRADE }
+        )
         $bk  = Join-Path $BACKUP_ROOT ("reg_" + (Get-Date -Format "yyyyMMdd_HHmmss"))
         New-Item -ItemType Directory $bk -Force -EA SilentlyContinue | Out-Null
-
-        $targets = @(
-            "HKLM:\SOFTWARE\Classes\Installer\Products\$sq",
-            "HKLM:\SOFTWARE\Classes\Installer\Features\$sq",
-            "HKCU:\Software\Microsoft\Installer\Products\$sq",
-            "HKCU:\Software\Microsoft\Installer\Features\$sq",
-            "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$MSI_PRODUCT",
-            "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\$MSI_PRODUCT"
-        )
         $ud = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\UserData"
-        Get-ChildItem $ud -EA SilentlyContinue | ForEach-Object { $targets += Join-Path $_.PSPath "Products\$sq" }
-
         $n = 0
-        foreach ($k in $targets) {
-            if (Test-Path $k) {
-                try {
-                    $reg = (Convert-Path $k) -replace '^HKEY_LOCAL_MACHINE','HKLM' -replace '^HKEY_CURRENT_USER','HKCU'
-                    Start-Process reg.exe -ArgumentList "export `"$reg`" `"$bk\key$n.reg`" /y" -Wait -WindowStyle Hidden -EA SilentlyContinue
-                    Remove-Item $k -Recurse -Force -EA SilentlyContinue; $n++
-                } catch { }
+
+        foreach ($pair in $pairs) {
+            $pGuid = $pair.Prod
+            $sq    = Squish-Guid $pGuid
+            $usq   = Squish-Guid $pair.Upg
+
+            $targets = @(
+                "HKLM:\SOFTWARE\Classes\Installer\Products\$sq",
+                "HKLM:\SOFTWARE\Classes\Installer\Features\$sq",
+                "HKCU:\Software\Microsoft\Installer\Products\$sq",
+                "HKCU:\Software\Microsoft\Installer\Features\$sq",
+                "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$pGuid",
+                "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\$pGuid"
+            )
+            Get-ChildItem $ud -EA SilentlyContinue | ForEach-Object { $targets += Join-Path $_.PSPath "Products\$sq" }
+
+            foreach ($k in $targets) {
+                if (Test-Path $k) {
+                    try {
+                        $reg = (Convert-Path $k) -replace '^HKEY_LOCAL_MACHINE','HKLM' -replace '^HKEY_CURRENT_USER','HKCU'
+                        Start-Process reg.exe -ArgumentList "export `"$reg`" `"$bk\key$n.reg`" /y" -Wait -WindowStyle Hidden -EA SilentlyContinue
+                        Remove-Item $k -Recurse -Force -EA SilentlyContinue; $n++
+                    } catch { }
+                }
             }
-        }
 
-        foreach ($uc in @(
-            "HKLM:\SOFTWARE\Classes\Installer\UpgradeCodes\$usq",
-            "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\UpgradeCodes\$usq",
-            "HKCU:\Software\Microsoft\Installer\UpgradeCodes\$usq")) {
-            if (Test-Path $uc) { Remove-ItemProperty $uc -Name $sq -EA SilentlyContinue }
-        }
+            foreach ($uc in @(
+                "HKLM:\SOFTWARE\Classes\Installer\UpgradeCodes\$usq",
+                "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\UpgradeCodes\$usq",
+                "HKCU:\Software\Microsoft\Installer\UpgradeCodes\$usq")) {
+                if (Test-Path $uc) { Remove-ItemProperty $uc -Name $sq -EA SilentlyContinue }
+            }
 
-        Get-ChildItem $ud -EA SilentlyContinue | ForEach-Object {
-            Get-ChildItem (Join-Path $_.PSPath "Components") -EA SilentlyContinue | ForEach-Object {
-                if ($null -ne $_.GetValue($sq, $null)) { Remove-ItemProperty $_.PSPath -Name $sq -EA SilentlyContinue }
+            Get-ChildItem $ud -EA SilentlyContinue | ForEach-Object {
+                Get-ChildItem (Join-Path $_.PSPath "Components") -EA SilentlyContinue | ForEach-Object {
+                    if ($null -ne $_.GetValue($sq, $null)) { Remove-ItemProperty $_.PSPath -Name $sq -EA SilentlyContinue }
+                }
             }
         }
         Write-Ok "Cleared $n stale installer registration(s)"
@@ -439,13 +473,10 @@ function Execute-CompleteUninstall {
 
     # [4/9] MSI registration and package cleanup
     Write-Step "[4/9] Cleaning Windows Installer and MSI package registration..."
-    $existing = Find-InstalledMsi
-    if ($existing) {
-        Remove-OldInstall $existing.PSChildName
-        Start-Sleep -Seconds 2
-    } else {
-        Start-Process msiexec.exe -ArgumentList "/x $MSI_PRODUCT /qn /norestart" -Wait -WindowStyle Hidden -EA SilentlyContinue
+    foreach ($pCode in @($MOHRE_MSI_PRODUCT, $ICP_MSI_PRODUCT)) {
+        Remove-OldInstall $pCode
     }
+    Start-Sleep -Seconds 2
     Clear-MsiRegistration
     Write-Ok "Toolkit MSI registration scrubbed"
 
@@ -550,13 +581,13 @@ function Execute-CompleteUninstall {
     # [9/9] Program folders, ProgramData, and temp artifacts
     Write-Step "[9/9] Removing program folders and deployment temporary files..."
     $dirsToRemove = @(
-        $INSTALL_DIR,
+        $MOHRE_INSTALL_DIR,
+        $ICP_INSTALL_DIR,
+        "C:\Program Files\Emirates ID Card Toolkit Service",
         "C:\EmiratesIDCardToolkitService_64",
         "$env:ProgramData\EIDToolkit",
         "$env:ProgramData\EID_MOHRE"
-    )
-    $altInstall = "C:\Program Files\Emirates ID Card Toolkit Service"
-    if ($altInstall -ne $INSTALL_DIR) { $dirsToRemove += $altInstall }
+    ) | Select-Object -Unique
 
     foreach ($d in $dirsToRemove) {
         if ($d -and (Test-Path $d)) {
@@ -790,7 +821,7 @@ try {
     Write-Host ""
     Write-Host "  ================================================================" -ForegroundColor Cyan
     Write-Host "  Emirates ID Card Toolkit - Deployer (Strictly 64-Bit / x64 Only)" -ForegroundColor Yellow
-    Write-Host "  Biometric Engine: MorphoSmart MSO Series (Morpho Exclusive)" -ForegroundColor Yellow
+    Write-Host "  Supported Portals: MOHRE (Tasheel) & ICP Smart Services (eChannels)" -ForegroundColor Yellow
     Write-Host "  ================================================================" -ForegroundColor Cyan
     Write-Host ""
 
@@ -805,16 +836,20 @@ try {
     # -------------------------------------------------------------------------
     #  INSTALLATION DETECTION & INTERACTIVE MENU
     # -------------------------------------------------------------------------
-    $hasExisting = (Test-AlreadyInstalled) -or (Find-InstalledMsi) -or (Test-Path $INSTALL_DIR) -or (Get-TargetSvcs) -or (Test-Path "C:\EmiratesIDCardToolkitService_64") -or (Test-Path $REG_PATH) -or (Test-Path $BACKUP_ROOT)
-    $current = (Get-ItemProperty $REG_PATH -Name Version -EA SilentlyContinue).Version
+    $hasExisting = (Test-AlreadyInstalled) -or (Find-InstalledMsi) -or (Test-Path $MOHRE_INSTALL_DIR) -or (Test-Path $ICP_INSTALL_DIR) -or (Get-TargetSvcs) -or (Test-Path "C:\EmiratesIDCardToolkitService_64") -or (Test-Path $REG_PATH) -or (Test-Path $BACKUP_ROOT)
+    $regProps = Get-ItemProperty $REG_PATH -EA SilentlyContinue
+    $current  = if ($regProps) { $regProps.Version } else { $null }
+    $currentPortal = if ($regProps -and $regProps.PortalMode) { $regProps.PortalMode } elseif (Test-Path $ICP_INSTALL_DIR) { "ICP" } elseif (Test-Path $MOHRE_INSTALL_DIR) { "MOHRE" } else { $null }
+    $detectedPath = if (Test-Path $ICP_INSTALL_DIR) { $ICP_INSTALL_DIR } elseif (Test-Path $MOHRE_INSTALL_DIR) { $MOHRE_INSTALL_DIR } else { "C:\EmiratesIDCardToolkitService_64" }
 
     if ($hasExisting) {
         Write-Host "  Current Installation Detected:" -ForegroundColor Cyan
+        if ($currentPortal) { Write-Host "    Portal  : $currentPortal" }
         Write-Host "    Version : $(if ($current) { $current } else { 'Detected on system' })"
-        Write-Host "    Path    : $(if (Test-Path $INSTALL_DIR) { $INSTALL_DIR } else { 'C:\EmiratesIDCardToolkitService_64' })"
+        Write-Host "    Path    : $detectedPath"
         Write-Host ""
         Write-Host "  Choose an action:" -ForegroundColor Yellow
-        Write-Host "    [1] Clean Reinstall (Remove current installation and install fresh)" -ForegroundColor White
+        Write-Host "    [1] Clean Reinstall / Switch Portal (Remove current installation and install fresh)" -ForegroundColor White
         Write-Host "    [2] Complete Uninstall (Permanently remove toolkit, services, drivers, and registry)" -ForegroundColor White
         Write-Host "    [3] Exit without making any changes" -ForegroundColor White
         Write-Host ""
@@ -842,46 +877,86 @@ try {
                 return
             }
             default {
-                Write-Ok "Proceeding with clean reinstall..."
+                Write-Ok "Proceeding with clean install / portal deployment..."
             }
         }
     }
 
     # -------------------------------------------------------------------------
-    #  SCANNER HARDWARE SELECTION (MORPHO EXCLUSIVE)
+    #  TARGET PORTAL SELECTION (MOHRE vs ICP)
     # -------------------------------------------------------------------------
     Write-Host ""
-    Write-Host "  Biometric Hardware Profile:" -ForegroundColor Yellow
-    Write-Host "    [1] MorphoSmart MSO 1300 / 1350 Optical Readers (Production Active - Default)" -ForegroundColor Green
-    Write-Host "    [2] AEGIS PRO4 / Capacitive Touch [UNDER DEVELOPMENT - NOT AVAILABLE]" -ForegroundColor DarkGray
+    Write-Host "  Select Target Service Portal:" -ForegroundColor Yellow
+    Write-Host "    [1] MOHRE / Tasheel Portal  (eservices.mohre.gov.ae - Card + Morpho Fingerprint)" -ForegroundColor Green
+    Write-Host "    [2] ICP Smart Services      (smartservices.icp.gov.ae - Card Reader Only, No Fingerprint)" -ForegroundColor Cyan
     Write-Host ""
 
-    $scannerChoice = if ($ScannerMode) {
-        switch -Regex ($ScannerMode) {
-            'aegis'  { '2' }
-            default  { '1' }
+    $portalChoice = if ($Portal) {
+        switch -Regex ($Portal) {
+            'icp|ica|echannels|smartservices' { '2' }
+            default                           { '1' }
         }
     } else {
-        Read-Host "  Select preferred scanner [1-2] (Default: 1 - Morpho)"
+        Read-Host "  Select portal to install [1-2] (Default: 1 - MOHRE)"
     }
 
-    if (-not $scannerChoice) { $scannerChoice = "1" }
+    if (-not $portalChoice) { $portalChoice = "1" }
 
-    if ($scannerChoice.Trim() -eq "2" -or ($ScannerMode -and $ScannerMode -match "aegis")) {
-        Write-Warn "AEGIS PRO4 profile is currently UNDER DEVELOPMENT and unavailable in this release."
-        Write-Ok "Automatically defaulting to MorphoSmart MSO Production Profile."
+    if ($portalChoice.Trim() -eq "2") {
+        $targetPortal = "ICP"
+        $PKG_FILENAME = $ICP_PKG_FILENAME
+        $INSTALL_DIR  = $ICP_INSTALL_DIR
+        $MSI_PRODUCT  = $ICP_MSI_PRODUCT
+        $MSI_UPGRADE  = $ICP_MSI_UPGRADE
+        $assetSize    = 25485590
+        $targetScanner = "SmartCardOnly"
+        Write-Ok "Selected Portal: ICP Smart Services (smartservices.icp.gov.ae)"
+        Write-Ok "Reader Mode    : All PC/SC Smart Card Readers Enabled (No Fingerprint Required)"
+        Write-Host ""
+    } else {
+        $targetPortal = "MOHRE"
+        $PKG_FILENAME = $MOHRE_PKG_FILENAME
+        $INSTALL_DIR  = $MOHRE_INSTALL_DIR
+        $MSI_PRODUCT  = $MOHRE_MSI_PRODUCT
+        $MSI_UPGRADE  = $MOHRE_MSI_UPGRADE
+        $assetSize    = 28699062
+        Write-Ok "Selected Portal: MOHRE / Tasheel (eservices.mohre.gov.ae)"
+
+        # ---------------------------------------------------------------------
+        #  SCANNER HARDWARE SELECTION (MORPHO EXCLUSIVE FOR MOHRE)
+        # ---------------------------------------------------------------------
+        Write-Host ""
+        Write-Host "  Biometric Hardware Profile:" -ForegroundColor Yellow
+        Write-Host "    [1] MorphoSmart MSO 1300 / 1350 Optical Readers (Production Active - Default)" -ForegroundColor Green
+        Write-Host "    [2] AEGIS PRO4 / Capacitive Touch [UNDER DEVELOPMENT - NOT AVAILABLE]" -ForegroundColor DarkGray
+        Write-Host ""
+
+        $scannerChoice = if ($ScannerMode) {
+            switch -Regex ($ScannerMode) {
+                'aegis'  { '2' }
+                default  { '1' }
+            }
+        } else {
+            Read-Host "  Select preferred scanner [1-2] (Default: 1 - Morpho)"
+        }
+
+        if (-not $scannerChoice) { $scannerChoice = "1" }
+
+        if ($scannerChoice.Trim() -eq "2" -or ($ScannerMode -and $ScannerMode -match "aegis")) {
+            Write-Warn "AEGIS PRO4 profile is currently UNDER DEVELOPMENT and unavailable in this release."
+            Write-Ok "Automatically defaulting to MorphoSmart MSO Production Profile."
+        }
+
+        $targetScanner = "Morpho"
+        Write-Ok "Selected Biometric Profile: MorphoSmart MSO (Active Production Profile)"
+        Write-Host ""
     }
-
-    $targetScanner = "Morpho"
-    Write-Ok "Selected Biometric Profile: MorphoSmart MSO (Active Production Profile)"
-    Write-Host ""
 
     # -- STEP 1  Resolve release metadata -------------------------------------
     Write-Step "[1/9] Checking for release on GitHub..."
     $apiHdr   = @{ "User-Agent" = "EIDToolkit-Deployer/1.0"; "Accept" = "application/vnd.github+json" }
-    $latest   = "v1.0.0"
+    $latest   = if ($targetPortal -eq "ICP") { "v1.0.9-icp" } else { "v1.0.0" }
     $assetUrl = $null
-    $assetSize= 28699062
 
     try {
         $release = Invoke-RestMethod "https://api.github.com/repos/$GH_REPO/releases/latest" -Headers $apiHdr -TimeoutSec 15 -EA SilentlyContinue
@@ -1026,12 +1101,12 @@ try {
 
     # -- STEP 5  Clean previous installation -----------------------------------
     Write-Step "[5/9] Checking and cleaning previous installation..."
-    $msiFile = Get-ChildItem $extractTo -Filter *.msi | Select-Object -First 1
+    $msiFile = Get-ChildItem $extractTo -Recurse -Filter *.msi | Select-Object -First 1
     $msiHash = if ($msiFile) { (Get-FileHash $msiFile.FullName -Algorithm SHA256).Hash } else { "" }
 
     # Identify and protect services that are NOT ours
     $others = @(Get-AllToolkitSvcs |
-                Where-Object { -not (Is-OurPath (Get-ExePath $_)) -and $_.DisplayName -ne $SVC_DISPLAY -and $_.Name -ne "ICAToolkitService" } |
+                Where-Object { -not (Is-OurPath (Get-ExePath $_)) -and $_.DisplayName -ne $SVC_DISPLAY -and $_.Name -ne "ICAToolkitService" -and $_.Name -ne $SVC_DISPLAY } |
                 Select-Object Name, DisplayName, PathName, StartMode, State)
     foreach ($o in $others) { Write-Step "Preserving external service: '$($o.DisplayName)'" }
 
@@ -1047,16 +1122,21 @@ try {
     }
 
     $ourSvcs = @(Get-TargetSvcs)
-    if ($ourSvcs -or (Test-Path $INSTALL_DIR) -or $existing -or (Test-MsiRegistered)) {
+    $hasPrevDirs = (Test-Path $MOHRE_INSTALL_DIR) -or (Test-Path $ICP_INSTALL_DIR)
+    if ($ourSvcs -or $hasPrevDirs -or $existing -or (Test-MsiRegistered)) {
         Write-Step "Removing previous installation..."
 
         # Back up existing config files
-        $cfgFiles = Get-ChildItem $INSTALL_DIR -Filter "config_*" -File -EA SilentlyContinue
-        if ($cfgFiles) {
-            $bakDir = Join-Path $BACKUP_ROOT ("cfg_" + (Get-Date -Format "yyyyMMdd_HHmmss"))
-            New-Item -ItemType Directory $bakDir -Force -EA SilentlyContinue | Out-Null
-            $cfgFiles | Copy-Item -Destination $bakDir -Force -EA SilentlyContinue
-            Write-Ok "Config backed up to $bakDir"
+        foreach ($prevDir in @($MOHRE_INSTALL_DIR, $ICP_INSTALL_DIR)) {
+            if (Test-Path $prevDir) {
+                $cfgFiles = Get-ChildItem $prevDir -Filter "config_*" -File -Recurse -EA SilentlyContinue
+                if ($cfgFiles) {
+                    $bakDir = Join-Path $BACKUP_ROOT ("cfg_" + (Get-Date -Format "yyyyMMdd_HHmmss"))
+                    New-Item -ItemType Directory $bakDir -Force -EA SilentlyContinue | Out-Null
+                    $cfgFiles | Copy-Item -Destination $bakDir -Force -EA SilentlyContinue
+                    Write-Ok "Config backed up to $bakDir"
+                }
+            }
         }
 
         # Stop and delete target services
@@ -1071,9 +1151,11 @@ try {
 
         if ($existing) { Remove-OldInstall $existing.PSChildName; Start-Sleep -Seconds 2 }
         if ((Test-MsiRegistered) -or (Find-InstalledMsi)) { Clear-MsiRegistration }
-        if (Test-Path $INSTALL_DIR) {
-            Write-Step "Removing $INSTALL_DIR"
-            Remove-Item $INSTALL_DIR -Recurse -Force -EA SilentlyContinue
+        foreach ($prevDir in @($MOHRE_INSTALL_DIR, $ICP_INSTALL_DIR)) {
+            if (Test-Path $prevDir) {
+                Write-Step "Removing $prevDir"
+                Remove-Item $prevDir -Recurse -Force -EA SilentlyContinue
+            }
         }
 
         Remove-PreviousWatchdogs
@@ -1085,9 +1167,29 @@ try {
 
     # -- STEP 6  Install MSI with Multi-Tiered Backup Plans --------------------
     Ensure-Dependencies -TempDir $_tmpDir
-    Ensure-MorphoDriver -TempDir $_tmpDir
-    Write-Step "[6/9] Installing core package to $INSTALL_DIR..."
+    if ($targetPortal -eq "MOHRE") {
+        Ensure-MorphoDriver -TempDir $_tmpDir
+    } else {
+        $morphoUsb = Get-PnpDevice -PresentOnly -EA SilentlyContinue | Where-Object { $_.InstanceId -like "*VID_079B*" }
+        if ($morphoUsb) {
+            Write-Step "Morpho combo card reader detected - verifying 64-bit USB driver..."
+            Ensure-MorphoDriver -TempDir $_tmpDir
+        } else {
+            Write-Ok "ICP Smart Card Mode: Standard Windows PC/SC CCID card readers ready"
+        }
+    }
+    Write-Step "[6/9] Installing core package ($targetPortal) to $INSTALL_DIR..."
     New-Item -ItemType Directory $INSTALL_DIR -Force -EA SilentlyContinue | Out-Null
+
+    if ($targetPortal -eq "ICP") {
+        $srcCfgDir = Get-ChildItem $extractTo -Directory -Recurse -Filter "config" | Select-Object -First 1
+        $dstCfgDir = Join-Path $INSTALL_DIR "config"
+        if ($srcCfgDir) {
+            New-Item -ItemType Directory $dstCfgDir -Force -EA SilentlyContinue | Out-Null
+            Copy-Item (Join-Path $srcCfgDir.FullName "*") $dstCfgDir -Recurse -Force -EA SilentlyContinue
+            Write-Ok "Staged ICP configuration directory to $dstCfgDir"
+        }
+    }
 
     $msiLog = "$env:WINDIR\Temp\EIDToolkit-msi.log"
     $msiSuccess = $false
@@ -1095,7 +1197,12 @@ try {
     if ($msiFile -and (Test-Path $msiFile.FullName)) {
         # Plan A: Standard silent msiexec
         Write-Step "Executing MSI installation (Plan A: Standard silent msiexec)..."
-        $args   = "/i `"$($msiFile.FullName)`" INSTALLDIR=`"$INSTALL_DIR\`" /qn /norestart /L*v `"$msiLog`""
+        if ($targetPortal -eq "ICP") {
+            $dstCfgDir = Join-Path $INSTALL_DIR "config"
+            $args = "/i `"$($msiFile.FullName)`" CONFIG_DIRECTORY=`"$dstCfgDir`" APPLICATION_SESSION_TIMEOUT=10 /qn /norestart /L*v `"$msiLog`""
+        } else {
+            $args = "/i `"$($msiFile.FullName)`" INSTALLDIR=`"$INSTALL_DIR\`" /qn /norestart /L*v `"$msiLog`""
+        }
         $result = Start-Process msiexec.exe -ArgumentList $args -Wait -PassThru -EA SilentlyContinue
 
         if ($result.ExitCode -eq 1618) {
@@ -1166,34 +1273,11 @@ try {
         }
     }
 
-    # -- STEP 7  Deploy certificates, drivers, and MOHRE live updates ----------
-    Write-Step "[7/9] Deploying updated certificates and runtime libraries..."
+    # -- STEP 7  Deploy certificates, drivers, and live updates -----------------
+    Write-Step "[7/9] Deploying configuration and runtime libraries ($targetPortal)..."
     $pkgRoot = (Get-Item $extractTo).FullName.TrimEnd('\')
     $mapFile = Join-Path $pkgRoot "copy-map.txt"
     $copyMap = @()
-
-    if (Test-Path $mapFile) {
-        foreach ($line in Get-Content $mapFile -EA SilentlyContinue) {
-            try {
-                $line = $line.Trim()
-                if (-not $line -or $line.StartsWith("#")) { continue }
-                $sep  = $line.IndexOf("=")
-                if ($sep -lt 1) { continue }
-                $item = $line.Substring(0, $sep).Trim().Trim('"').Trim('\','/')
-                $dest = [Environment]::ExpandEnvironmentVariables($line.Substring($sep + 1).Trim().Trim('"'))
-                $src  = [IO.Path]::GetFullPath((Join-Path $pkgRoot $item))
-                if ((Test-Path $src) -and [IO.Path]::IsPathRooted($dest)) {
-                    $copyMap += [pscustomobject]@{ Src = $src; Dest = $dest }
-                }
-            } catch { }
-        }
-    }
-
-    $ourSvc = Get-OurService
-    if ($ourSvc -and $ourSvc.State -eq "Running") {
-        Stop-Service -Name $ourSvc.Name -Force -EA SilentlyContinue
-        Start-Sleep -Seconds 2
-    }
 
     function Copy-Safe([string]$From, [string]$To) {
         try {
@@ -1204,61 +1288,96 @@ try {
         } catch { }
     }
 
-    # Copy unmapped files to install directory
-    Get-ChildItem $pkgRoot -File -Recurse -EA SilentlyContinue | ForEach-Object {
-        $f = $_
-        if ($f.FullName -eq $mapFile -or $f.Extension -eq ".msi") { return }
-        $mapped = $false
+    $ourSvc = Get-OurService
+    if ($ourSvc -and $ourSvc.State -eq "Running") {
+        Stop-Service -Name $ourSvc.Name -Force -EA SilentlyContinue
+        Start-Sleep -Seconds 2
+    }
+
+    if ($targetPortal -eq "ICP") {
+        $srcCfgDir = Get-ChildItem $pkgRoot -Directory -Recurse -Filter "config" | Select-Object -First 1
+        $dstCfgDir = Join-Path $INSTALL_DIR "config"
+        if ($srcCfgDir) {
+            Get-ChildItem $srcCfgDir.FullName -File -Recurse -EA SilentlyContinue | ForEach-Object {
+                $rel = $_.FullName.Substring($srcCfgDir.FullName.Length).TrimStart('\','/')
+                Copy-Safe $_.FullName (Join-Path $dstCfgDir $rel)
+            }
+            Write-Ok "ICP Smart Services configuration deployed to $dstCfgDir"
+        }
+    } else {
+        if (Test-Path $mapFile) {
+            foreach ($line in Get-Content $mapFile -EA SilentlyContinue) {
+                try {
+                    $line = $line.Trim()
+                    if (-not $line -or $line.StartsWith("#")) { continue }
+                    $sep  = $line.IndexOf("=")
+                    if ($sep -lt 1) { continue }
+                    $item = $line.Substring(0, $sep).Trim().Trim('"').Trim('\','/')
+                    $dest = [Environment]::ExpandEnvironmentVariables($line.Substring($sep + 1).Trim().Trim('"'))
+                    $src  = [IO.Path]::GetFullPath((Join-Path $pkgRoot $item))
+                    if ((Test-Path $src) -and [IO.Path]::IsPathRooted($dest)) {
+                        $copyMap += [pscustomobject]@{ Src = $src; Dest = $dest }
+                    }
+                } catch { }
+            }
+        }
+
+        # Copy unmapped files to install directory
+        Get-ChildItem $pkgRoot -File -Recurse -EA SilentlyContinue | ForEach-Object {
+            $f = $_
+            if ($f.FullName -eq $mapFile -or $f.Extension -eq ".msi") { return }
+            $mapped = $false
+            foreach ($m in $copyMap) {
+                if ($f.FullName -eq $m.Src -or $f.FullName.StartsWith($m.Src + '\', [StringComparison]::OrdinalIgnoreCase)) {
+                    $mapped = $true; break
+                }
+            }
+            if (-not $mapped) {
+                $rel = $f.FullName.Substring($pkgRoot.Length).TrimStart('\','/')
+                Copy-Safe $f.FullName (Join-Path $INSTALL_DIR $rel)
+            }
+        }
+
+        # Copy mapped files to their designated system paths
         foreach ($m in $copyMap) {
-            if ($f.FullName -eq $m.Src -or $f.FullName.StartsWith($m.Src + '\', [StringComparison]::OrdinalIgnoreCase)) {
-                $mapped = $true; break
+            if (Test-Path $m.Src -PathType Container) {
+                Get-ChildItem $m.Src -File -Recurse -EA SilentlyContinue | ForEach-Object {
+                    $rel = $_.FullName.Substring($m.Src.Length).TrimStart('\','/')
+                    Copy-Safe $_.FullName (Join-Path $m.Dest $rel)
+                }
+            } else {
+                Copy-Safe $m.Src (Join-Path $m.Dest (Split-Path $m.Src -Leaf))
             }
         }
-        if (-not $mapped) {
-            $rel = $f.FullName.Substring($pkgRoot.Length).TrimStart('\','/')
-            Copy-Safe $f.FullName (Join-Path $INSTALL_DIR $rel)
+
+        # Fetch live MOHRE updates (Plan A) with automatic offline fallback (Plan B)
+        try {
+            Write-Step "Fetching live updates from MOHRE official server..."
+            $mohreTmp = Join-Path $_tmpDir "mohre_live"
+            New-Item -ItemType Directory $mohreTmp -Force -EA SilentlyContinue | Out-Null
+            $mohreZip = Join-Path $mohreTmp "EmiratesIDCardToolkitService_64.zip"
+
+            $mohreDownloaded = Download-FileWithFallback -Urls @($MOHRE_ZIP_URL) -OutFile $mohreZip
+            if ($mohreDownloaded) {
+                $mohreExtracted = Join-Path $mohreTmp "extracted"
+                Expand-Archive -LiteralPath $mohreZip -DestinationPath $mohreExtracted -Force -EA SilentlyContinue
+
+                $liveFiles = Get-ChildItem $mohreExtracted -Recurse -File -EA SilentlyContinue | Where-Object {
+                    $_.Name -like "config_*" -or $_.Name -like "*.jar"
+                }
+                foreach ($lf in $liveFiles) {
+                    Copy-Safe $lf.FullName (Join-Path $INSTALL_DIR $lf.Name)
+                }
+                Write-Ok "Live MOHRE configuration and certificates synced ($($liveFiles.Count) files)"
+            } else {
+                Write-Warn "MOHRE live download unavailable. Bundled offline certificates active."
+            }
+        } catch {
+            Write-Warn "MOHRE live sync skipped: $($_.Exception.Message) - bundled certificates active."
         }
     }
 
-    # Copy mapped files to their designated system paths
-    foreach ($m in $copyMap) {
-        if (Test-Path $m.Src -PathType Container) {
-            Get-ChildItem $m.Src -File -Recurse -EA SilentlyContinue | ForEach-Object {
-                $rel = $_.FullName.Substring($m.Src.Length).TrimStart('\','/')
-                Copy-Safe $_.FullName (Join-Path $m.Dest $rel)
-            }
-        } else {
-            Copy-Safe $m.Src (Join-Path $m.Dest (Split-Path $m.Src -Leaf))
-        }
-    }
-
-    # Fetch live MOHRE updates (Plan A) with automatic offline fallback (Plan B)
-    try {
-        Write-Step "Fetching live updates from MOHRE official server..."
-        $mohreTmp = Join-Path $_tmpDir "mohre_live"
-        New-Item -ItemType Directory $mohreTmp -Force -EA SilentlyContinue | Out-Null
-        $mohreZip = Join-Path $mohreTmp "EmiratesIDCardToolkitService_64.zip"
-
-        $mohreDownloaded = Download-FileWithFallback -Urls @($MOHRE_ZIP_URL) -OutFile $mohreZip
-        if ($mohreDownloaded) {
-            $mohreExtracted = Join-Path $mohreTmp "extracted"
-            Expand-Archive -LiteralPath $mohreZip -DestinationPath $mohreExtracted -Force -EA SilentlyContinue
-
-            $liveFiles = Get-ChildItem $mohreExtracted -Recurse -File -EA SilentlyContinue | Where-Object {
-                $_.Name -like "config_*" -or $_.Name -like "*.jar"
-            }
-            foreach ($lf in $liveFiles) {
-                Copy-Safe $lf.FullName (Join-Path $INSTALL_DIR $lf.Name)
-            }
-            Write-Ok "Live MOHRE configuration and certificates synced ($($liveFiles.Count) files)"
-        } else {
-            Write-Warn "MOHRE live download unavailable. Bundled offline certificates active."
-        }
-    } catch {
-        Write-Warn "MOHRE live sync skipped: $($_.Exception.Message) - bundled certificates active."
-    }
-
-    # Apply Biometric Profile: Strictly MorphoSmart MSO Series (Morpho Exclusive)
+    # Ensure SagemMSO1350.dll is active if present
     $targetDirs = @($INSTALL_DIR, "C:\EmiratesIDCardToolkitService_64") | Select-Object -Unique
     foreach ($td in $targetDirs) {
         if (-not (Test-Path $td)) { continue }
@@ -1269,7 +1388,11 @@ try {
             Rename-Item $disabledSagem "SagemMSO1350.dll" -Force -EA SilentlyContinue
         }
         if (Test-Path $sagemDll) {
-            Write-Ok "Biometric Profile in $($td): MorphoSmart MSO optical reader enabled (SagemMSO1350.dll active)"
+            if ($targetPortal -eq "MOHRE") {
+                Write-Ok "Biometric Profile in $($td): MorphoSmart MSO optical reader enabled (SagemMSO1350.dll active)"
+            } else {
+                Write-Ok "Smart Card Profile in $($td): PC/SC & Morpho combo card reader support active"
+            }
         }
     }
 
@@ -1286,11 +1409,13 @@ try {
         $ourSvc = Get-OurService
     }
 
+    $defaultSvcName = if ($targetPortal -eq "ICP") { $SVC_DISPLAY } else { "ICAToolkitService" }
+
     if (-not $ourSvc) {
         # Plan B: Native sc.exe create
         Write-Step "Registering service (Plan B: sc.exe create)..."
         $binPath = "`"$INSTALL_DIR\$SVC_EXE_NAME`""
-        Start-Process sc.exe -ArgumentList "create `"ICAToolkitService`" binPath= $binPath DisplayName= `"$SVC_DISPLAY`" start= auto" -Wait -WindowStyle Hidden -EA SilentlyContinue
+        Start-Process sc.exe -ArgumentList "create `"$defaultSvcName`" binPath= $binPath DisplayName= `"$SVC_DISPLAY`" start= auto" -Wait -WindowStyle Hidden -EA SilentlyContinue
         Start-Sleep -Seconds 2
         $ourSvc = Get-OurService
     }
@@ -1299,14 +1424,14 @@ try {
         # Plan C: PowerShell New-Service
         Write-Step "Registering service (Plan C: New-Service)..."
         try {
-            New-Service -Name "ICAToolkitService" -BinaryPathName "`"$INSTALL_DIR\$SVC_EXE_NAME`"" `
+            New-Service -Name $defaultSvcName -BinaryPathName "`"$INSTALL_DIR\$SVC_EXE_NAME`"" `
                         -DisplayName "$SVC_DISPLAY" -StartupType Automatic -EA SilentlyContinue | Out-Null
             Start-Sleep -Seconds 2
             $ourSvc = Get-OurService
         } catch { }
     }
 
-    $svcName = if ($ourSvc) { $ourSvc.Name } else { "ICAToolkitService" }
+    $svcName = if ($ourSvc) { $ourSvc.Name } else { $defaultSvcName }
 
     # Configure auto-restart on crash
     Start-Process sc.exe -ArgumentList "config `"$svcName`" DisplayName= `"$SVC_DISPLAY`" start= auto" -Wait -WindowStyle Hidden -EA SilentlyContinue
@@ -1469,17 +1594,19 @@ if (-not `$portUp) {
         Write-Ok "Emirates ID Smart Card definitions registered in Windows Calais"
     } catch { }
 
-    # Ensure MOHRE DNS entry in hosts file
-    try {
-        $hostsFile = "$env:WINDIR\System32\drivers\etc\hosts"
-        if (Test-Path $hostsFile) {
-            $hostsContent = Get-Content $hostsFile -Raw -EA SilentlyContinue
-            if ($hostsContent -notmatch "toolkitagent\.mohre\.gov\.ae") {
-                "`r`n127.0.0.1 toolkitagent.mohre.gov.ae" | Out-File $hostsFile -Append -Encoding ascii -EA SilentlyContinue
-                Write-Ok "Added 127.0.0.1 toolkitagent.mohre.gov.ae to hosts file"
+    # Ensure MOHRE DNS entry in hosts file (MOHRE portal only)
+    if ($targetPortal -eq "MOHRE") {
+        try {
+            $hostsFile = "$env:WINDIR\System32\drivers\etc\hosts"
+            if (Test-Path $hostsFile) {
+                $hostsContent = Get-Content $hostsFile -Raw -EA SilentlyContinue
+                if ($hostsContent -notmatch "toolkitagent\.mohre\.gov\.ae") {
+                    "`r`n127.0.0.1 toolkitagent.mohre.gov.ae" | Out-File $hostsFile -Append -Encoding ascii -EA SilentlyContinue
+                    Write-Ok "Added 127.0.0.1 toolkitagent.mohre.gov.ae to hosts file"
+                }
             }
-        }
-    } catch { }
+        } catch { }
+    }
 
     # Service Startup with multi-step fallback
     $started = $false
@@ -1518,13 +1645,18 @@ if (-not `$portUp) {
         Set-ItemProperty $REG_PATH -Name MsiHash -Value $msiHash -EA SilentlyContinue
         Set-ItemProperty $REG_PATH -Name Updated -Value (Get-Date -Format "yyyy-MM-dd HH:mm") -EA SilentlyContinue
         Set-ItemProperty $REG_PATH -Name InstallDir -Value $INSTALL_DIR -EA SilentlyContinue
+        Set-ItemProperty $REG_PATH -Name PortalMode -Value $targetPortal -EA SilentlyContinue
         Set-ItemProperty $REG_PATH -Name BiometricProfile -Value $targetScanner -EA SilentlyContinue
     } catch { }
+
+    $portalLabel = if ($targetPortal -eq "ICP") { "ICP Smart Services (smartservices.icp.gov.ae)" } else { "MOHRE / Tasheel (eservices.mohre.gov.ae)" }
+    $readerLabel = if ($targetPortal -eq "ICP") { "All PC/SC Smart Card Readers Active (Card Read Only)" } else { "$targetScanner Profile Active" }
 
     Write-Host ""
     Write-Host "  ================================================================" -ForegroundColor Cyan
     Write-Host "  EID Toolkit $latest successfully deployed to $INSTALL_DIR" -ForegroundColor Green
-    Write-Host "  Biometric  : $targetScanner Profile Active" -ForegroundColor Green
+    Write-Host "  Portal     : $portalLabel" -ForegroundColor Green
+    Write-Host "  Reader     : $readerLabel" -ForegroundColor Green
     Write-Host "  Health     : Watchdog daemon active & auto-recovering" -ForegroundColor Green
     Write-Host "  Developer  : mujtaba989" -ForegroundColor Gray
     Write-Host "  Purpose    : Tasheel & Typing Center Technical Maintenance" -ForegroundColor Gray

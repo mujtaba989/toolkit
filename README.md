@@ -1,8 +1,10 @@
-# Emirates ID Card Toolkit (MOHRE / Tasheel Deployer) - Strictly 64-Bit (x64) Only
+# Emirates ID Card Toolkit (MOHRE / ICP Dual-Portal Deployer) - Strictly 64-Bit (x64) Only
 
-Automated deployment and patch utility for the official Emirates ID Card Toolkit Service on 64-bit Windows 10 and Windows 11 (x64). Exclusively engineered for MorphoSmart MSO 1300 / 1350 series optical biometric scanners.
+Automated deployment and patch utility for the official Emirates ID Card Toolkit Service on 64-bit Windows 10 and Windows 11 (x64). Supports both **MOHRE / Tasheel** (`EID_MOHRE.bin`) and **ICP Smart Services / eChannels** (`EID_ICP.bin`) portals.
 
-Engineered specifically for UAE typing centers and Tasheel business centers to simplify workstation setup, restore broken smart card / biometric services, eliminate expired validation certificates, and ensure rock-solid stability for MOHRE portal transactions (`https://eservices.mohre.gov.ae/tasheelweb/eidaservice.aspx`).
+Engineered specifically for UAE typing centers and Tasheel business centers to simplify workstation setup, restore broken smart card / biometric services, eliminate expired validation certificates, and ensure rock-solid stability for:
+* **MOHRE / Tasheel Portal:** `https://eservices.mohre.gov.ae/tasheelweb/eidaservice.aspx` (Card + Morpho Fingerprint)
+* **ICP Smart Services (eChannels):** `https://smartservices.icp.gov.ae/echannels/web/client/default.htm` (Card Reader Only, No Fingerprint Required)
 
 Disclaimer: This tool is strictly developed for administrative convenience and technical maintenance in authorized typing centers and Tasheel service points. It performs sanctioned service configuration, driver stack checks, and standard certificate updates to maintain operational compliance.
 

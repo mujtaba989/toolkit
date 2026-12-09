@@ -1,0 +1,2 @@
+# Exclude raw unencrypted archives from public repository
+*.zip
