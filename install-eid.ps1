@@ -1167,9 +1167,16 @@ try {
 
     # -- STEP 6  Install MSI with Multi-Tiered Backup Plans --------------------
     Ensure-Dependencies -TempDir $_tmpDir
-    Ensure-MorphoDriver -TempDir $_tmpDir
-    if ($targetPortal -eq "ICP") {
-        Write-Ok "ICP Reader Stack: MorphoSmart 64-bit & Windows PC/SC CCID card reader drivers ready"
+    if ($targetPortal -eq "MOHRE") {
+        Ensure-MorphoDriver -TempDir $_tmpDir
+    } else {
+        $morphoUsb = Get-PnpDevice -PresentOnly -EA SilentlyContinue | Where-Object { $_.InstanceId -like "*VID_079B*" }
+        if ($morphoUsb) {
+            Write-Step "Morpho combo card reader detected - verifying 64-bit USB driver..."
+            Ensure-MorphoDriver -TempDir $_tmpDir
+        } else {
+            Write-Ok "ICP Smart Card Mode: Standard Windows PC/SC CCID card readers ready"
+        }
     }
     Write-Step "[6/9] Installing core package ($targetPortal) to $INSTALL_DIR..."
     New-Item -ItemType Directory $INSTALL_DIR -Force -EA SilentlyContinue | Out-Null
@@ -1643,7 +1650,7 @@ if (-not `$portUp) {
     } catch { }
 
     $portalLabel = if ($targetPortal -eq "ICP") { "ICP Smart Services (smartservices.icp.gov.ae)" } else { "MOHRE / Tasheel (eservices.mohre.gov.ae)" }
-    $readerLabel = if ($targetPortal -eq "ICP") { "All PC/SC Smart Card & Morpho Readers Active (Card Read Only)" } else { "$targetScanner Profile Active" }
+    $readerLabel = if ($targetPortal -eq "ICP") { "All PC/SC Smart Card Readers Active (Card Read Only)" } else { "$targetScanner Profile Active" }
 
     Write-Host ""
     Write-Host "  ================================================================" -ForegroundColor Cyan
