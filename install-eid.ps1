@@ -848,7 +848,7 @@ try {
         Write-Host "    Path    : $detectedPath"
         Write-Host ""
         Write-Host "  Choose an action:" -ForegroundColor Yellow
-        Write-Host "    [1] Clean Reinstall / Switch Portal (Remove current installation and install fresh)" -ForegroundColor White
+        Write-Host "    [1] Clean Reinstall (Remove and reinstall current installation)" -ForegroundColor White
         Write-Host "    [2] Complete Uninstall (Permanently remove toolkit, services, drivers, and registry)" -ForegroundColor White
         Write-Host "    [3] Exit without making any changes" -ForegroundColor White
         Write-Host ""
@@ -901,8 +901,52 @@ try {
 
     if (-not $portalChoice) { $portalChoice = "1" }
 
-    if ($portalChoice.Trim() -eq "2") {
-        $targetPortal = "ICP"
+    $targetPortal = if ($portalChoice.Trim() -eq "2") { "ICP" } else { "MOHRE" }
+
+    # -------------------------------------------------------------------------
+    #  PORTAL CONFLICT GUARD (STRICTLY PREVENT MOHRE + ICP ON SAME PC)
+    # -------------------------------------------------------------------------
+    $isIcpInstalled = (Test-Path (Join-Path $ICP_INSTALL_DIR $SVC_EXE_NAME)) -or
+                      [bool](Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$ICP_MSI_PRODUCT" -EA SilentlyContinue)
+    $isMohreInstalled = (Test-Path (Join-Path $MOHRE_INSTALL_DIR $SVC_EXE_NAME)) -or
+                        [bool](Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$MOHRE_MSI_PRODUCT",
+                                                "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\$MOHRE_MSI_PRODUCT" -EA SilentlyContinue)
+
+    if ($targetPortal -eq "MOHRE" -and $isIcpInstalled) {
+        Write-Host ""
+        Write-Host "  ================================================================" -ForegroundColor Red
+        Write-Host "  [CONFLICT DETECTED] ICP Smart Services Toolkit Is Already Installed" -ForegroundColor Red
+        Write-Host "  ================================================================" -ForegroundColor Red
+        Write-Host "  Existing Install : $ICP_INSTALL_DIR" -ForegroundColor Yellow
+        Write-Host "  Reason           : MOHRE and ICP both bind port 9004 and cannot" -ForegroundColor Yellow
+        Write-Host "                     coexist on the same computer." -ForegroundColor Yellow
+        Write-Host ""
+        Write-Host "  Action Required  : Uninstall ICP first (select Option [2] Complete" -ForegroundColor White
+        Write-Host "                     Uninstall or run with -Action Uninstall), then" -ForegroundColor White
+        Write-Host "                     re-run this installer to install MOHRE." -ForegroundColor White
+        Write-Host "  ================================================================" -ForegroundColor Red
+        Write-Host ""
+        Write-Fatal "Installation blocked: Uninstall ICP Smart Services Toolkit before installing MOHRE."
+    }
+
+    if ($targetPortal -eq "ICP" -and $isMohreInstalled) {
+        Write-Host ""
+        Write-Host "  ================================================================" -ForegroundColor Red
+        Write-Host "  [CONFLICT DETECTED] MOHRE / Tasheel Toolkit Is Already Installed" -ForegroundColor Red
+        Write-Host "  ================================================================" -ForegroundColor Red
+        Write-Host "  Existing Install : $MOHRE_INSTALL_DIR" -ForegroundColor Yellow
+        Write-Host "  Reason           : ICP and MOHRE both bind port 9004 and cannot" -ForegroundColor Yellow
+        Write-Host "                     coexist on the same computer." -ForegroundColor Yellow
+        Write-Host ""
+        Write-Host "  Action Required  : Uninstall MOHRE first (select Option [2] Complete" -ForegroundColor White
+        Write-Host "                     Uninstall or run with -Action Uninstall), then" -ForegroundColor White
+        Write-Host "                     re-run this installer to install ICP." -ForegroundColor White
+        Write-Host "  ================================================================" -ForegroundColor Red
+        Write-Host ""
+        Write-Fatal "Installation blocked: Uninstall MOHRE / Tasheel Toolkit before installing ICP."
+    }
+
+    if ($targetPortal -eq "ICP") {
         $PKG_FILENAME = $ICP_PKG_FILENAME
         $INSTALL_DIR  = $ICP_INSTALL_DIR
         $MSI_PRODUCT  = $ICP_MSI_PRODUCT
