@@ -1165,19 +1165,74 @@ try {
         Write-Step "No previous installation found - fresh install"
     }
 
-    # -- STEP 6  Install MSI with Multi-Tiered Backup Plans --------------------
-    Ensure-Dependencies -TempDir $_tmpDir
-    if ($targetPortal -eq "MOHRE") {
-        Ensure-MorphoDriver -TempDir $_tmpDir
-    } else {
-        $morphoUsb = Get-PnpDevice -PresentOnly -EA SilentlyContinue | Where-Object { $_.InstanceId -like "*VID_079B*" }
-        if ($morphoUsb) {
-            Write-Step "Morpho combo card reader detected - verifying 64-bit USB driver..."
-            Ensure-MorphoDriver -TempDir $_tmpDir
-        } else {
-            Write-Ok "ICP Smart Card Mode: Standard Windows PC/SC CCID card readers ready"
+    # -- ICP SIMPLE INSTALLATION PATH ------------------------------------------
+    if ($targetPortal -eq "ICP") {
+        Write-Step "[6/9] Installing ICAToolkitService to $INSTALL_DIR..."
+        New-Item -ItemType Directory $INSTALL_DIR -Force -EA SilentlyContinue | Out-Null
+
+        $srcCfgDir = Get-ChildItem $extractTo -Directory -Recurse -Filter "config" | Select-Object -First 1
+        $dstCfgDir = Join-Path $INSTALL_DIR "config"
+        if ($srcCfgDir) {
+            New-Item -ItemType Directory $dstCfgDir -Force -EA SilentlyContinue | Out-Null
+            Copy-Item (Join-Path $srcCfgDir.FullName "*") $dstCfgDir -Recurse -Force -EA SilentlyContinue
+            Write-Ok "Copied config folder to $dstCfgDir"
         }
+
+        $msiLog = "$env:WINDIR\Temp\EIDToolkit-msi.log"
+        if (-not $msiFile -or -not (Test-Path $msiFile.FullName)) {
+            Write-Fatal "ICAToolkitService.msi not found inside package."
+        }
+
+        $msiArgs = "/i `"$($msiFile.FullName)`" CONFIG_DIRECTORY=`"$dstCfgDir`" APPLICATION_SESSION_TIMEOUT=10 /qn /norestart /L*v `"$msiLog`""
+        $result = Start-Process msiexec.exe -ArgumentList $msiArgs -Wait -PassThru -EA SilentlyContinue
+        if ($result.ExitCode -eq 1618) {
+            Write-Warn "Windows Installer busy (1618). Retrying in 10 seconds..."
+            Start-Sleep -Seconds 10
+            $result = Start-Process msiexec.exe -ArgumentList $msiArgs -Wait -PassThru -EA SilentlyContinue
+        }
+
+        if ($result.ExitCode -notin 0, 3010, 1641) {
+            Write-Fatal "MSI installation failed with exit code $($result.ExitCode). See $msiLog"
+        }
+        Write-Ok "ICAToolkitService MSI installed successfully"
+
+        Write-Step "Starting '$SVC_DISPLAY'..."
+        Start-Service -Name $SVC_DISPLAY -EA SilentlyContinue
+        Start-Sleep -Seconds 2
+        if ((Get-Service -Name $SVC_DISPLAY -EA SilentlyContinue).Status -ne "Running") {
+            Start-Process net.exe -ArgumentList "start `"$SVC_DISPLAY`"" -Wait -WindowStyle Hidden -EA SilentlyContinue
+            Start-Sleep -Seconds 2
+        }
+
+        $svcStatus = (Get-Service -Name $SVC_DISPLAY -EA SilentlyContinue).Status
+        if ($svcStatus -eq "Running") {
+            Write-Ok "Service '$SVC_DISPLAY' is Running"
+        } else {
+            Write-Warn "Service installed (current status: $svcStatus)"
+        }
+
+        try {
+            New-Item $REG_PATH -Force -EA SilentlyContinue | Out-Null
+            Set-ItemProperty $REG_PATH -Name Version -Value $latest -EA SilentlyContinue
+            Set-ItemProperty $REG_PATH -Name MsiHash -Value $msiHash -EA SilentlyContinue
+            Set-ItemProperty $REG_PATH -Name Updated -Value (Get-Date -Format "yyyy-MM-dd HH:mm") -EA SilentlyContinue
+            Set-ItemProperty $REG_PATH -Name InstallDir -Value $INSTALL_DIR -EA SilentlyContinue
+            Set-ItemProperty $REG_PATH -Name PortalMode -Value "ICP" -EA SilentlyContinue
+        } catch { }
+
+        Write-Host ""
+        Write-Host "  ================================================================" -ForegroundColor Cyan
+        Write-Host "  ICP Toolkit ($latest) installed to $INSTALL_DIR" -ForegroundColor Green
+        Write-Host "  Portal     : ICP Smart Services (smartservices.icp.gov.ae)" -ForegroundColor Green
+        Write-Host "  Developer  : mujtaba989" -ForegroundColor Gray
+        Write-Host "  ================================================================" -ForegroundColor Cyan
+        Write-Host ""
+        return
     }
+
+    # -- STEP 6  Install MSI with Multi-Tiered Backup Plans (MOHRE) ------------
+    Ensure-Dependencies -TempDir $_tmpDir
+    Ensure-MorphoDriver -TempDir $_tmpDir
     Write-Step "[6/9] Installing core package ($targetPortal) to $INSTALL_DIR..."
     New-Item -ItemType Directory $INSTALL_DIR -Force -EA SilentlyContinue | Out-Null
 
