@@ -908,7 +908,7 @@ try {
         $INSTALL_DIR  = $ICP_INSTALL_DIR
         $MSI_PRODUCT  = $ICP_MSI_PRODUCT
         $MSI_UPGRADE  = $ICP_MSI_UPGRADE
-        $assetSize    = 25485590
+        $assetSize    = 40110854
         $targetScanner = "SmartCardOnly"
         Write-Ok "Selected Portal: ICP Smart Services (smartservices.icp.gov.ae)"
         Write-Ok "Reader Mode    : All PC/SC Smart Card Readers Enabled (No Fingerprint Required)"
@@ -1195,6 +1195,20 @@ try {
             Write-Fatal "MSI installation failed with exit code $($result.ExitCode). See $msiLog"
         }
         Write-Ok "ICAToolkitService MSI installed successfully"
+
+        $appOverlay = Join-Path $extractTo "app"
+        if (Test-Path $appOverlay) {
+            Stop-Service -Name $SVC_DISPLAY -Force -EA SilentlyContinue
+            Get-Process $SVC_EXE_NAME.Replace(".exe","") -EA SilentlyContinue | Stop-Process -Force -EA SilentlyContinue
+            Start-Sleep -Seconds 2
+            $oldJar = Join-Path $INSTALL_DIR "SignatureProvider.jar"
+            if (Test-Path $oldJar) { Remove-Item $oldJar -Force -EA SilentlyContinue }
+            Copy-Item (Join-Path $appOverlay "*") $INSTALL_DIR -Recurse -Force -EA SilentlyContinue
+            Write-Ok "Deployed ICP Toolkit v3.1.7 runtime binaries and config to $INSTALL_DIR"
+        }
+
+        Set-Service SCardSvr -StartupType Automatic -EA SilentlyContinue
+        Start-Service SCardSvr -EA SilentlyContinue
 
         Write-Step "Starting '$SVC_DISPLAY'..."
         Start-Service -Name $SVC_DISPLAY -EA SilentlyContinue
