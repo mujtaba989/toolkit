@@ -251,13 +251,22 @@ if (-not `$portUp) {
 }
 
 # ----------------------------------------------------------------------------
-Title "5. USB SELECTIVE SUSPEND (device sleeps mid-session)"
+Title "5. USB SELECTIVE SUSPEND & READER HARDWARE"
 # ----------------------------------------------------------------------------
+# Check for AEGIS PRO 4 stuck in DFU / Recovery Mode (VID_3969&PID_0001)
+$aegisDfu = Get-PnpDevice -PresentOnly -EA SilentlyContinue | Where-Object { $_.InstanceId -like "*VID_3969&PID_0001*" }
+if ($aegisDfu) {
+    Fail "AEGIS PRO 4 is in DFU / Recovery Mode (VID_3969&PID_0001 - slow pink-purple LED blink)"
+    Info "Action: Run 'AEGIS Firmware Update' to flash firmware (RT-FW-AEGIS-P4-*.bin). Plug directly into a PC USB port (no hubs/docks)."
+    $issues.Add("AEGIS PRO 4 in DFU Recovery Mode") | Out-Null
+}
+
 # Biometric / smart-card USB devices going to sleep break the WSS mid-capture
-$bioDev = Get-PnpDevice -EA SilentlyContinue | Where-Object {
+$bioDev = Get-PnpDevice -PresentOnly -EA SilentlyContinue | Where-Object {
     $_.Class -like "*Biometric*" -or $_.Class -like "*SmartCard*" -or
     $_.FriendlyName -like "*morpho*" -or $_.FriendlyName -like "*secugen*" -or
-    $_.FriendlyName -like "*fingerprint*" -or $_.FriendlyName -like "*MSO*"
+    $_.FriendlyName -like "*fingerprint*" -or $_.FriendlyName -like "*MSO*" -or
+    $_.InstanceId -like "*VID_3969*"
 }
 
 if ($bioDev) {
@@ -433,6 +442,38 @@ if (-not $calaisReg -or -not $calaisReg.'80000001') {
     }
 } else {
     Ok "Emirates ID Smart Card definitions registered in Windows Calais"
+}
+
+# Windows 10 CCID Initialization Retry (prevents Code 31 / sleep-wake reader hangs)
+$calaisReaders = "HKLM:\SOFTWARE\Microsoft\Cryptography\Calais\Readers"
+if (-not (Test-Path $calaisReaders)) { New-Item -Path $calaisReaders -Force -EA SilentlyContinue | Out-Null }
+$retryVal = (Get-ItemProperty $calaisReaders -Name "RetryDeviceInitialize" -EA SilentlyContinue).RetryDeviceInitialize
+if ($retryVal -ne 1) {
+    if (-not $ReportOnly) {
+        Set-ItemProperty -Path $calaisReaders -Name "RetryDeviceInitialize" -Value 1 -Type DWord -Force -EA SilentlyContinue
+        Fixed "Enabled RetryDeviceInitialize=1 in Calais\Readers for Windows 10 CCID stability"
+        $fixes.Add("Enabled Calais RetryDeviceInitialize") | Out-Null
+    } else {
+        Warn "Calais RetryDeviceInitialize is not set (can cause Windows 10 Code 31 reader hangs)"
+        $issues.Add("RetryDeviceInitialize not set") | Out-Null
+    }
+} else {
+    Ok "Calais RetryDeviceInitialize=1 is active"
+}
+
+# Check connected SmartCardReader driver (recommend UMDF2 over older WUDF on Windows 10/11)
+$scReaders = @(Get-PnpDevice -Class SmartCardReader -PresentOnly -EA SilentlyContinue)
+if ($scReaders.Count -gt 0) {
+    foreach ($scr in $scReaders) {
+        if ($scr.FriendlyName -like "*(WUDF)*") {
+            Info "Reader '$($scr.FriendlyName)' uses older (WUDF) driver - for better Windows 10 stability, switch to 'Microsoft Usbccid Smartcard Reader (UMDF2)' in Device Manager"
+        } else {
+            Ok "Smart Card Reader driver: $($scr.FriendlyName) [$($scr.Status)]"
+        }
+        if ($scr.Problem -ne 0 -and $scr.Status -ne "OK") {
+            Warn "Reader problem detected ($($scr.Problem)) - plug directly into a motherboard USB port (avoid USB hubs/docks) or power-cycle 10s"
+        }
+    }
 }
 
 # ----------------------------------------------------------------------------
